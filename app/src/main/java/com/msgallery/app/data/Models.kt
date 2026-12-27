@@ -20,6 +20,10 @@ data class MediaItem(
     val relativePath: String = "",
     /** When the photo was taken, in milliseconds (falls back to the modified time). */
     val dateTaken: Long = 0L,
+    /** Absolute root of the storage volume holding the file, e.g. "/storage/emulated/0" or "/storage/1A2B-3C4D" (SD card). */
+    val volumeRoot: String = "",
+    /** MediaStore volume name, e.g. "external_primary" or the SD card's id. */
+    val volumeName: String = "",
 ) {
     val key: String get() = uri.toString()
 }
@@ -34,7 +38,13 @@ data class Album(
 )
 
 /** Where Copy / Move should put files. [relativePath] is null for a brand-new folder. */
-data class FolderTarget(val name: String, val relativePath: String?)
+data class FolderTarget(
+    val name: String,
+    val relativePath: String?,
+    /** Storage volume of the target folder (SD card or internal). Null = same volume as the file being copied. */
+    val volumeRoot: String? = null,
+    val volumeName: String? = null,
+)
 
 enum class SortOrder(val label: String, val groupsByDate: Boolean) {
     TAKEN_NEWEST("Date taken: new to old", true),

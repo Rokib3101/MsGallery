@@ -53,6 +53,11 @@ class MediaRepository(private val context: Context) {
         columns += MediaStore.Images.Media.DATE_TAKEN
         columns += if (Build.VERSION.SDK_INT >= 29) MediaStore.Images.Media.RELATIVE_PATH
         else MediaStore.Images.Media.DATA
+        if (Build.VERSION.SDK_INT >= 29) {
+            // Needed to know whether the file is on the SD card or on internal storage.
+            columns += MediaStore.Images.Media.DATA
+            columns += MediaStore.MediaColumns.VOLUME_NAME
+        }
 
         val cursor = if (trashed && Build.VERSION.SDK_INT >= 30) {
             val args = Bundle().apply {
@@ -81,8 +86,13 @@ class MediaRepository(private val context: Context) {
                 else MediaStore.Images.Media.DATA
             )
 
+            val iData = c.getColumnIndex(MediaStore.Images.Media.DATA)
+            val iVol = if (Build.VERSION.SDK_INT >= 29) c.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME) else -1
+
             while (c.moveToNext()) {
                 val id = c.getLong(iId)
+                val fileName = c.getString(iName) ?: ""
+                val rel = relativeFrom(c.getString(iPath))
                 items += MediaItem(
                     id = id,
                     uri = ContentUris.withAppendedId(base, id),
@@ -96,7 +106,9 @@ class MediaRepository(private val context: Context) {
                     height = c.getInt(iH),
                     durationMs = if (iDur >= 0) c.getLong(iDur) else 0L,
                     mimeType = c.getString(iMime) ?: if (video) "video/*" else "image/*",
-                    relativePath = relativeFrom(c.getString(iPath)),
+                    relativePath = rel,
+                    volumeRoot = volumeRootOf(if (iData >= 0) c.getString(iData) else null, rel, fileName),
+                    volumeName = (if (iVol >= 0) c.getString(iVol) else null) ?: "external_primary",
                     // Files without EXIF/camera info have no "taken" date: use the modified date.
                     dateTaken = c.getLong(iTaken).takeIf { it > 0 } ?: (c.getLong(iDate) * 1000),
                 )
@@ -112,22 +124,45 @@ class MediaRepository(private val context: Context) {
         val root = Environment.getExternalStorageDirectory().absolutePath + "/"
         val parent = File(raw).parent ?: return ""
         val withSlash = "$parent/"
-        return if (withSlash.startsWith(root)) withSlash.removePrefix(root) else ""
+        if (withSlash.startsWith(root)) return withSlash.removePrefix(root)
+        // SD card: /storage/1A2B-3C4D/Folder/
+        return Regex("^/storage/[^/]+/").find(withSlash)?.let { withSlash.removePrefix(it.value) } ?: ""
     }
+
+    private fun primaryRoot(): String = Environment.getExternalStorageDirectory().absolutePath
+
+    /** "/storage/1A2B-3C4D" for a file on the SD card, "/storage/emulated/0" for internal storage. */
+    private fun volumeRootOf(data: String?, rel: String, name: String): String {
+        if (data.isNullOrEmpty()) return primaryRoot()
+        val tail = "/$rel$name"
+        if (data.endsWith(tail)) return data.removeSuffix(tail)
+        val dir = (File(data).parent ?: return primaryRoot()) + "/"
+        return if (rel.isNotEmpty() && dir.endsWith(rel)) dir.removeSuffix(rel).trimEnd('/') else primaryRoot()
+    }
+
+    /** Storage volume the copy will be written to: the chosen folder's volume (SD card or internal). */
+    fun destinationRoot(item: MediaItem, target: FolderTarget): String =
+        target.volumeRoot ?: item.volumeRoot.ifEmpty { primaryRoot() }
+
+    private fun destinationVolumeName(item: MediaItem, target: FolderTarget): String =
+        target.volumeName ?: item.volumeName.ifEmpty { "external_primary" }
 
     // --- Copy / move ----------------------------------------------------------------------
 
     /**
      * The folder (relative to storage root, with trailing slash) this item will land in.
-     * Android only allows photos under DCIM or Pictures and videos under DCIM or Movies,
-     * so anything else falls back to Pictures/<name> or Movies/<name>.
+     * With "All files access" (or before Android 10) any existing folder works. Otherwise Android only
+     * lets MediaStore put photos under DCIM or Pictures and videos under DCIM or Movies, so any other
+     * folder falls back to Pictures/<name> or Movies/<name>.
      */
     fun destinationPath(item: MediaItem, target: FolderTarget): String {
         val path = target.relativePath
         if (path != null && path.isNotEmpty()) {
             val roots = if (item.isVideo) listOf("DCIM", "Movies") else listOf("DCIM", "Pictures")
             val normalised = path.trimEnd('/') + "/"
-            if (Build.VERSION.SDK_INT < 29 || roots.any { normalised.startsWith("$it/") }) return normalised
+            if (Build.VERSION.SDK_INT < 29 || hasFullAccess() || roots.any { normalised.startsWith("$it/") }) {
+                return normalised
+            }
         }
         val root = if (item.isVideo) "Movies" else "Pictures"
         return "$root/${target.name}/"
@@ -137,15 +172,56 @@ class MediaRepository(private val context: Context) {
     suspend fun copyTo(items: List<MediaItem>, target: FolderTarget): List<MediaItem> =
         withContext(Dispatchers.IO) { items.filter { copyOne(it, target) } }
 
+    /**
+     * With "All files access" the copy is written straight into the chosen folder (MediaStore would refuse
+     * folders outside Pictures / DCIM / Movies) and the media scanner is told about it before we return,
+     * so the next refresh already lists it.
+     */
+    private fun copyOneDirect(item: MediaItem, target: FolderTarget): Boolean {
+        val dir = File(destinationRoot(item, target), destinationPath(item, target))
+        if (!dir.isDirectory && !dir.mkdirs()) return false
+
+        val ext = item.name.substringAfterLast('.', "")
+        val stem = if (ext.isEmpty()) item.name else item.name.substringBeforeLast('.')
+        var out = File(dir, item.name)
+        var n = 1
+        while (out.exists()) {
+            out = File(dir, if (ext.isEmpty()) "$stem $n" else "$stem $n.$ext")
+            n++
+        }
+
+        return try {
+            val input = resolver.openInputStream(item.uri) ?: return false
+            input.use { source -> out.outputStream().use { source.copyTo(it) } }
+            // Keep the original date so the copy sorts where the photo really belongs.
+            out.setLastModified(item.dateModified * 1000)
+            scanAndWait(out.absolutePath)
+            true
+        } catch (e: Exception) {
+            out.delete()
+            false
+        }
+    }
+
+    private fun scanAndWait(path: String) {
+        val done = java.util.concurrent.CountDownLatch(1)
+        android.media.MediaScannerConnection.scanFile(context, arrayOf(path), null) { _, _ -> done.countDown() }
+        done.await(10, java.util.concurrent.TimeUnit.SECONDS)
+    }
+
     @Suppress("DEPRECATION")
     private fun copyOne(item: MediaItem, target: FolderTarget): Boolean {
-        val collection = if (item.isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-        else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        if (hasFullAccess()) return copyOneDirect(item, target)
+        val volume = destinationVolumeName(item, target)
+        val collection = if (Build.VERSION.SDK_INT < 29) {
+            if (item.isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        } else if (item.isVideo) MediaStore.Video.Media.getContentUri(volume)
+        else MediaStore.Images.Media.getContentUri(volume)
         val relPath = destinationPath(item, target)
 
         var legacyFile: File? = null
         val legacyDir = if (Build.VERSION.SDK_INT < 29) {
-            File(Environment.getExternalStorageDirectory(), relPath).apply { mkdirs() }
+            File(destinationRoot(item, target), relPath).apply { mkdirs() }
         } else null
         // A file with the same name is already there: use "Name 1", "Name 2", ... instead of Android's "Name (1)".
         val fileName = uniqueName(item.name, relPath, legacyDir, collection)

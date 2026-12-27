@@ -272,10 +272,10 @@ fun MediaGridScreen(
     if (mergeDialog) {
         val photos = selectedItems.filter { !it.isVideo }
         MergeDialog(
-            count = photos.size,
+            photos = photos,
             onDismiss = { mergeDialog = false },
-            onMerge = { layout, columns ->
-                vm.mergePhotos(photos, layout, columns)
+            onMerge = { ordered, layout, columns ->
+                vm.mergePhotos(ordered, layout, columns)
                 mergeDialog = false
                 selected = emptySet()
             },

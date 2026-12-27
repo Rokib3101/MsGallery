@@ -197,7 +197,7 @@ fun AlbumsScreen(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun AlbumCard(
+internal fun AlbumCard(
     name: String,
     count: Int,
     cover: MediaItem,

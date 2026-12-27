@@ -158,8 +158,16 @@ fun EditorScreen(vm: GalleryViewModel, itemId: Long, onClose: () -> Unit) {
         cropQuad = DEFAULT_QUAD
     }
 
+    fun applyCrop() {
+        if (cropFree) ed.cropQuad(cropQuad)
+        else ed.crop(Rect(cropQuad[0].x, cropQuad[0].y, cropQuad[2].x, cropQuad[2].y))
+    }
+
+    /** True when the Crop tab is open and the user has moved the crop frame but not pressed "Apply crop". */
+    fun hasPendingCrop() = tab == EditTab.CROP && cropQuad != DEFAULT_QUAD
+
     fun tryClose() {
-        if (ed.hasChanges) confirmDiscard = true else onClose()
+        if (ed.hasChanges || hasPendingCrop()) confirmDiscard = true else onClose()
     }
     BackHandler { tryClose() }
 
@@ -183,6 +191,8 @@ fun EditorScreen(vm: GalleryViewModel, itemId: Long, onClose: () -> Unit) {
                     IconButton(
                         enabled = !ed.saving && base != null,
                         onClick = {
+                            // If a crop area is selected but "Apply crop" was not pressed, crop it now so the saved copy is cropped.
+                            if (hasPendingCrop()) applyCrop()
                             scope.launch {
                                 ed.setSaving(true)
                                 val bitmap = ed.render()
@@ -224,10 +234,7 @@ fun EditorScreen(vm: GalleryViewModel, itemId: Long, onClose: () -> Unit) {
                                             cropQuad = rectQuad(Rect(l, t, r, b))
                                         }
                                     },
-                                    onApply = {
-                                        if (cropFree) ed.cropQuad(cropQuad)
-                                        else ed.crop(Rect(cropQuad[0].x, cropQuad[0].y, cropQuad[2].x, cropQuad[2].y))
-                                    },
+                                    onApply = { applyCrop() },
                                 )
                                 EditTab.FILTERS -> FilterPanel(ed)
                                 EditTab.DRAW -> DrawPanel(

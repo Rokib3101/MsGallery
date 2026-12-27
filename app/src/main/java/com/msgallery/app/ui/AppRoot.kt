@@ -38,10 +38,14 @@ import android.widget.Toast
 import com.msgallery.app.data.MediaItem
 import kotlinx.coroutines.delay
 import com.msgallery.app.ui.screens.AlbumsScreen
+import com.msgallery.app.ui.screens.AllFilesAccessDialog
+import com.msgallery.app.ui.screens.openAllFilesAccessSettings
 import com.msgallery.app.ui.screens.EditorScreen
 import com.msgallery.app.ui.screens.LockScreen
 import com.msgallery.app.ui.screens.MediaGridScreen
 import com.msgallery.app.ui.screens.PermissionScreen
+import com.msgallery.app.ui.screens.PickRequest
+import com.msgallery.app.ui.screens.PickerNav
 import com.msgallery.app.ui.screens.SettingsScreen
 import com.msgallery.app.ui.screens.TrashScreen
 import com.msgallery.app.ui.screens.ViewerScreen
@@ -62,8 +66,18 @@ private fun requestedPermissions(): Array<String> {
     return list.toTypedArray()
 }
 
+/**
+ * [pick] is set when another app opened Ms Gallery as a picker: the same lock and permission
+ * screens apply, then the picker screens replace the normal gallery.
+ */
 @Composable
-fun AppRoot(vm: GalleryViewModel, activity: FragmentActivity) {
+fun AppRoot(
+    vm: GalleryViewModel,
+    activity: FragmentActivity,
+    pick: PickRequest? = null,
+    onPicked: (List<MediaItem>) -> Unit = {},
+    onCancelPick: () -> Unit = {},
+) {
     val ready by vm.ready.collectAsState()
     val settings by vm.settings.collectAsState()
     val unlocked by vm.unlocked.collectAsState()
@@ -113,6 +127,23 @@ fun AppRoot(vm: GalleryViewModel, activity: FragmentActivity) {
             },
         )
         return
+    }
+
+    if (pick != null) {
+        PickerNav(vm = vm, request = pick, onPicked = onPicked, onCancel = onCancelPick)
+        return
+    }
+
+    val accessPrompt by vm.accessPrompt.collectAsState()
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { vm.onReturnedFromSettings() }
+    if (accessPrompt != null) {
+        AllFilesAccessDialog(
+            onAllow = {
+                vm.onAccessPromptAllow()
+                openAllFilesAccessSettings(context)
+            },
+            onSkip = { vm.onAccessPromptSkip() },
+        )
     }
 
     val busy by vm.busy.collectAsState()

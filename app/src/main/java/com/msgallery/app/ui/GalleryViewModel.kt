@@ -136,10 +136,50 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // --- All files access prompt ---------------------------------------------------------
+
+    /** Set when the first move / delete of this app run would need Android's confirmation pop-up. */
+    val accessPrompt = MutableStateFlow<AccessPrompt?>(null)
+    private var accessPromptShown = false
+    private var afterSettings: (() -> Unit)? = null
+
+    /**
+     * Android 11+ shows a system pop-up for every delete unless the app has "All files access".
+     * Once per app run we offer to grant it first; [resume] repeats the action afterwards.
+     * Returns true when the offer was made, so the caller should stop and wait.
+     */
+    private fun offerFullAccessFirst(resume: () -> Unit): Boolean {
+        if (Build.VERSION.SDK_INT < 30 || repo.hasFullAccess() || accessPromptShown) return false
+        accessPromptShown = true
+        accessPrompt.value = AccessPrompt(resume)
+        return true
+    }
+
+    /** "Allow": the UI opens the system settings page; the action continues when the person comes back. */
+    fun onAccessPromptAllow() {
+        afterSettings = accessPrompt.value?.resume
+        accessPrompt.value = null
+    }
+
+    /** "Not now": carry on with the usual system confirmation. */
+    fun onAccessPromptSkip() {
+        val resume = accessPrompt.value?.resume
+        accessPrompt.value = null
+        resume?.invoke()
+    }
+
+    /** Called whenever the app comes to the front; continues the action that was waiting for the settings page. */
+    fun onReturnedFromSettings() {
+        val resume = afterSettings ?: return
+        afterSettings = null
+        resume()
+    }
+
     // --- Delete / trash -------------------------------------------------------------------
 
     fun moveToTrash(items: List<MediaItem>) {
         if (items.isEmpty()) return
+        if (offerFullAccessFirst { moveToTrash(items) }) return
         if (repo.hasFullAccess()) {
             viewModelScope.launch {
                 val n = repo.trashDirect(items, true)
@@ -168,6 +208,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteForever(items: List<MediaItem>) {
         if (items.isEmpty()) return
+        if (offerFullAccessFirst { deleteForever(items) }) return
         if (repo.hasFullAccess()) {
             viewModelScope.launch {
                 val n = repo.deleteDirect(items)
@@ -197,10 +238,14 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun copyOrMove(items: List<MediaItem>, target: FolderTarget, move: Boolean) {
         if (items.isEmpty()) return
+        if (move && offerFullAccessFirst { copyOrMove(items, target, move) }) return
         viewModelScope.launch {
             // Moving a photo into the folder it is already in would do nothing.
             val todo = if (move) {
-                items.filter { repo.destinationPath(it, target) != it.relativePath }
+                items.filter {
+                    repo.destinationPath(it, target) != it.relativePath ||
+                        repo.destinationRoot(it, target) != it.volumeRoot
+                }
             } else items
             if (todo.isEmpty()) {
                 messages.tryEmit("Already in \"${target.name}\"")
@@ -219,6 +264,12 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                 messages.tryEmit("Could not ${if (move) "move" else "copy"} to \"${target.name}\"")
                 return@launch
             }
+            // Without "All files access" Android may force the copy into Pictures/<name>; say so instead of surprising the person.
+            val wanted = target.relativePath?.takeIf { it.isNotEmpty() }?.let { it.trimEnd('/') + "/" }
+            val landed = repo.destinationPath(copied.first(), target)
+            if (wanted != null && landed != wanted) {
+                messages.tryEmit("Android only allows photos in Pictures or DCIM without \"All files access\". Saved in \"$landed\" instead.")
+            }
             val partial = if (copied.size < todo.size) " (${todo.size - copied.size} failed)" else ""
             if (!move) {
                 messages.tryEmit("Copied ${copied.size} item(s) to \"${target.name}\"$partial")
@@ -227,7 +278,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                 messages.tryEmit("Moved $removed item(s) to \"${target.name}\"$partial")
                 refresh()
             } else if (Build.VERSION.SDK_INT >= 30) {
-                messages.tryEmit("Copied. Confirm to remove the originals$partial")
+                // Without "All files access" Android itself asks the person to confirm removing the originals.
                 repo.deleteRequest(copied)?.let { intents.tryEmit(it) }
             } else {
                 val removed = repo.deleteLegacy(copied)
@@ -361,6 +412,9 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 }
+
+/** A move or delete waiting for the person to decide about "All files access"; [resume] repeats it afterwards. */
+class AccessPrompt(val resume: () -> Unit)
 
 /** [uri] is the picture to show, or null for "just open the newest photo". [stamp] makes every request distinct. */
 data class ViewRequest(val uri: Uri?, val stamp: Long = SystemClock.elapsedRealtime())

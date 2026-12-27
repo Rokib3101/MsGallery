@@ -15,8 +15,8 @@ android {
         applicationId = "com.msgallery.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.2"
     }
 
     signingConfigs {
@@ -83,9 +83,10 @@ dependencies {
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
 
-    // Images, GIFs and video thumbnails
+    // Images, GIFs, SVGs and video thumbnails
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-gif:2.7.0")
+    implementation("io.coil-kt:coil-svg:2.7.0")
     implementation("io.coil-kt:coil-video:2.7.0")
 
     // Video playback
