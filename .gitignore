@@ -8,3 +8,10 @@
 /captures/
 .externalNativeBuild/
 .cxx/
+
+# Signing material: never commit private keys or credentials
+*.jks
+*.keystore
+*.p12
+*.pfx
+keystore.properties
